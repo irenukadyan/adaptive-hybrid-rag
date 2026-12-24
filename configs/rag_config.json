@@ -1,0 +1,33 @@
+{
+  "_doc_overview": "Single source of truth for LLM endpoints, upstream ingest paths, chunking, RRF, and memory.",
+  "llm_provider": {
+    "base_url": "https://api.groq.com/openai/v1/chat/completions",
+    "api_key_env": "GROQ_API_KEY",
+    "fast_model": "openai/gpt-oss-20b",
+    "reasoning_model": "openai/gpt-oss-120b"
+  },
+  "ingest_source": {
+    "external_catalog_db": "../multimodal-doc-ingest/output/ingest_catalog.db",
+    "fallback_samples_dir": "samples"
+  },
+  "direct_context_token_threshold": 20000,
+  "enable_graph_rag": true,
+  "chunking": {
+    "max_chunk_chars": 1200,
+    "child_chunk_chars": 220,
+    "table_intact_doc_types": ["lab_report", "itemized_bill", "cms1500_claim", "purchase_order", "vendor_invoice"]
+  },
+  "retrieval": {
+    "top_k": 4,
+    "rrf_k": 60,
+    "exact_code_boost": 0.25
+  },
+  "guardrails": {
+    "mask_pii_before_llm": true,
+    "sandbox_retrieved_context": true
+  },
+  "memory": {
+    "short_term_window": 4,
+    "pruned_context_chunks": 2
+  }
+}
