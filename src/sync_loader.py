@@ -1,10 +1,8 @@
 """
 Module: sync_loader.py
 Purpose:
-    Handles data ingestion and index synchronization for `adaptive-hybrid-rag`.
-    Supports two seamless input sources:
-      1. Upstream Repo 1 (`multimodal-doc-ingest`) SQLite catalog (`ingest_catalog.db`)
-      2. Standalone `samples/` directory (`<master_id>__<doc_type>__<filename>.md`)
+    Syncs canonical Markdown from Repo 1's SQLite catalog or standalone `samples/` into the
+    multi-tenant catalog, chunk index, and GraphRAG store without coupling to mutable user roles.
 """
 
 import json
@@ -15,7 +13,7 @@ from src.chunker import DocumentAwareChunker
 from src.graph_rag import GraphRAGEngine
 
 class CatalogSyncLoader:
-    """Syncs canonical Markdown artifacts into the multi-tenant catalog, chunk index, and GraphRAG store."""
+    """Syncs canonical Markdown artifacts into the catalog, chunk index, and GraphRAG store."""
 
     def __init__(self, cfg: dict, index_path: Path, catalog: MultiTenantCatalogStore,
                  chunker: DocumentAwareChunker, graph_rag: GraphRAGEngine):
@@ -27,29 +25,25 @@ class CatalogSyncLoader:
 
     def _index_doc(self, chunks: list[dict], tenant_id: str, domain_id: str, master_id: str,
                    canonical_name: str, exact_key: str, filename: str, doc_type: str,
-                   md_text: str, roles: list[str], tokens: int = None, meta_json: str = "{}") -> int:
-        """Registers one document in SQLite, builds contextual chunks, and extracts GraphRAG triples."""
+                   md_text: str, tokens: int = None, meta_json: str = "{}") -> int:
         self.catalog.upsert_entity_and_doc(
             tenant_id=tenant_id, domain_id=domain_id, master_id=master_id,
             canonical_name=canonical_name, exact_key=exact_key, filename=filename,
-            doc_type=doc_type, allowed_roles=roles,
-            token_estimate=tokens or (len(md_text) // 4), metadata_json=meta_json
+            doc_type=doc_type, token_estimate=tokens or (len(md_text) // 4), metadata_json=meta_json
         )
 
-        new_chunks = self.chunker.chunk_document(master_id, filename, doc_type, md_text, allowed_roles=roles)
+        new_chunks = self.chunker.chunk_document(master_id, filename, doc_type, md_text)
         for ch in new_chunks:
             ch["tenant_id"] = tenant_id
             ch["domain_id"] = domain_id
         chunks.extend(new_chunks)
 
         if self.cfg.get("enable_graph_rag", False):
-            self.graph_rag.index_document_triples(master_id, filename, md_text, allowed_roles=roles)
+            self.graph_rag.index_document_triples(master_id, filename, doc_type, md_text)
 
         return len(new_chunks)
 
-    def sync_from_repo1(self, chunks: list[dict], ingest_db_path: Path, tenant_id: str,
-                        domain_id: str, roles: list[str]) -> int:
-        """Imports verified Markdown & Master Entities from Repo 1's SQLite catalog."""
+    def sync_from_repo1(self, chunks: list[dict], ingest_db_path: Path, tenant_id: str, domain_id: str) -> int:
         conn = sqlite3.connect(ingest_db_path)
         cur = conn.cursor()
         cur.execute("""
@@ -70,15 +64,13 @@ class CatalogSyncLoader:
                 continue
             added += self._index_doc(
                 chunks, tenant_id, domain_id, mid, cname or "UNKNOWN", ekey or "",
-                fname, dtype or "general", resolved_md.read_text(encoding="utf-8"), roles, tokens, meta_json or "{}"
+                fname, dtype or "general", resolved_md.read_text(encoding="utf-8"), tokens, meta_json or "{}"
             )
 
         self.index_path.write_text(json.dumps(chunks, indent=2), encoding="utf-8")
         return added
 
-    def sync_from_samples(self, chunks: list[dict], samples_dir: Path, tenant_id: str,
-                          domain_id: str, roles: list[str]) -> int:
-        """Standalone fallback loader parsing `<master_id>__<doc_type>__<filename>.md` files."""
+    def sync_from_samples(self, chunks: list[dict], samples_dir: Path, tenant_id: str, domain_id: str) -> int:
         indexed = {(c.get("tenant_id"), c.get("domain_id"), c["filename"]) for c in chunks}
         added = 0
 
@@ -91,7 +83,7 @@ class CatalogSyncLoader:
                 continue
             added += self._index_doc(
                 chunks, tenant_id, domain_id, mid, "SAMPLE_ENTITY", "",
-                orig_name, dtype, md_file.read_text(encoding="utf-8"), roles
+                orig_name, dtype, md_file.read_text(encoding="utf-8")
             )
 
         self.index_path.write_text(json.dumps(chunks, indent=2), encoding="utf-8")

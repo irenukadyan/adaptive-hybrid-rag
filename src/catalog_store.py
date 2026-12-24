@@ -1,16 +1,11 @@
 """
 Module: catalog_store.py
 Purpose:
-    Implements the Multi-Tenant Master Entity Index (MPI/MDM) and Role-Scoped Query Cache:
-      1. Scopes every record by `(tenant_id, domain_id, master_id)` so Healthcare, Finance,
-         and multiple departments stay 100% isolated inside one unified schema.
-      2. Provides instant `doc_type` manifests (`get_entity_manifest`) showing how many documents
-         and tokens exist per type without scanning raw text.
-      3. Caches verified answers keyed by `SHA256(tenant_id + domain_id + master_id + user_role + query)`
-         and automatically invalidates stale cache entries whenever new documents sync in.
+    Multi-Tenant Master Entity Index (MPI/MDM) and Role-Scoped Query Cache.
+    Documents store only their immutable `doc_type`; manifest token counts are computed dynamically
+    against `allowed_doc_types` resolved from the Admin RBAC policy map.
 """
 
-import json
 import hashlib
 import sqlite3
 from datetime import datetime
@@ -26,7 +21,6 @@ class MultiTenantCatalogStore:
     def _init_db(self):
         conn = sqlite3.connect(self.db_path)
         cur = conn.cursor()
-        # Composite primary key (tenant_id, domain_id, master_id) isolates industries & departments
         cur.execute("""
             CREATE TABLE IF NOT EXISTS master_entities (
                 tenant_id TEXT NOT NULL,
@@ -34,7 +28,6 @@ class MultiTenantCatalogStore:
                 master_id TEXT NOT NULL,
                 canonical_name TEXT NOT NULL,
                 exact_key TEXT,
-                extra_attrs TEXT DEFAULT '{}',
                 PRIMARY KEY (tenant_id, domain_id, master_id)
             )
         """)
@@ -46,7 +39,6 @@ class MultiTenantCatalogStore:
                 master_id TEXT NOT NULL,
                 filename TEXT NOT NULL,
                 doc_type TEXT NOT NULL,
-                allowed_roles TEXT NOT NULL,
                 token_estimate INTEGER NOT NULL,
                 metadata_json TEXT DEFAULT '{}',
                 UNIQUE(tenant_id, domain_id, master_id, filename)
@@ -68,41 +60,31 @@ class MultiTenantCatalogStore:
         conn.close()
 
     def upsert_entity_and_doc(self, tenant_id: str, domain_id: str, master_id: str, canonical_name: str,
-                              exact_key: str, filename: str, doc_type: str, allowed_roles: list[str],
-                              token_estimate: int, metadata_json: str = "{}"):
-        """Registers master entity + document metadata and invalidates stale cache for that entity."""
+                              exact_key: str, filename: str, doc_type: str, token_estimate: int, metadata_json: str = "{}"):
         conn = sqlite3.connect(self.db_path)
         cur = conn.cursor()
+        cur.execute("INSERT OR IGNORE INTO master_entities VALUES (?, ?, ?, ?, ?)", (tenant_id, domain_id, master_id, canonical_name, exact_key))
         cur.execute(
-            "INSERT OR IGNORE INTO master_entities (tenant_id, domain_id, master_id, canonical_name, exact_key) VALUES (?, ?, ?, ?, ?)",
-            (tenant_id, domain_id, master_id, canonical_name, exact_key)
+            "INSERT OR REPLACE INTO documents (tenant_id, domain_id, master_id, filename, doc_type, token_estimate, metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (tenant_id, domain_id, master_id, filename, doc_type, token_estimate, metadata_json)
         )
-        cur.execute(
-            """INSERT OR REPLACE INTO documents
-               (tenant_id, domain_id, master_id, filename, doc_type, allowed_roles, token_estimate, metadata_json)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (tenant_id, domain_id, master_id, filename, doc_type, json.dumps(allowed_roles), token_estimate, metadata_json)
-        )
-        # Cache invalidation: clear cached answers for this entity when new data arrives
         cur.execute("DELETE FROM role_scoped_cache WHERE tenant_id = ? AND domain_id = ? AND master_id = ?", (tenant_id, domain_id, master_id))
         conn.commit()
         conn.close()
 
-    def get_entity_manifest(self, tenant_id: str, domain_id: str, master_id: str, user_role: str) -> dict:
-        """Returns instant document counts by `doc_type` and total tokens visible to `user_role`."""
+    def get_entity_manifest(self, tenant_id: str, domain_id: str, master_id: str, allowed_doc_types: list[str]) -> dict:
         conn = sqlite3.connect(self.db_path)
         cur = conn.cursor()
-        cur.execute("SELECT canonical_name, exact_key FROM master_entities WHERE tenant_id = ? AND domain_id = ? AND master_id = ?", (tenant_id, domain_id, master_id))
+        cur.execute("SELECT canonical_name FROM master_entities WHERE tenant_id = ? AND domain_id = ? AND master_id = ?", (tenant_id, domain_id, master_id))
         ent = cur.fetchone()
-
-        cur.execute("SELECT doc_type, allowed_roles, token_estimate FROM documents WHERE tenant_id = ? AND domain_id = ? AND master_id = ?", (tenant_id, domain_id, master_id))
+        cur.execute("SELECT doc_type, token_estimate FROM documents WHERE tenant_id = ? AND domain_id = ? AND master_id = ?", (tenant_id, domain_id, master_id))
         rows = cur.fetchall()
         conn.close()
 
         counts_by_type: dict[str, int] = {}
         total_tokens = 0
-        for dtype, roles_json, tokens in rows:
-            if user_role in json.loads(roles_json):
+        for dtype, tokens in rows:
+            if dtype in allowed_doc_types:
                 counts_by_type[dtype] = counts_by_type.get(dtype, 0) + 1
                 total_tokens += tokens
 

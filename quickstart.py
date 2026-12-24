@@ -1,9 +1,9 @@
 """
 Script: quickstart.py
 Purpose:
-    Demonstrates end-to-end integration from Repo 1 (`multimodal-doc-ingest`) into Repo 2
-    (`adaptive-hybrid-rag`), testing Direct Context on Turn 1 followed by Query Rewriting +
-    Per-Turn Context Pruning on Turn 2 and Turn 3.
+    Demonstrates end-to-end stateful RAG execution with Dynamic Role-to-Group RBAC.
+    Automatically syncs from Repo 1 (`multimodal-doc-ingest`) if configured and present locally,
+    or falls back seamlessly to the bundled standalone `samples/` Markdown files.
 """
 
 from pathlib import Path
@@ -11,16 +11,19 @@ from src import AdaptiveHybridRAGEngine
 
 def main():
     engine = AdaptiveHybridRAGEngine(config_path="configs/rag_config.json", output_dir="output")
+    ingest_cfg = engine.cfg.get("ingest_source", {})
 
-    # 1. Sync Markdown & MPI records directly from Repo 1's SQLite catalog
-    repo1_db = Path("../multimodal-doc-ingest/output/ingest_catalog.db")
-    if repo1_db.exists():
-        engine.sync_from_ingest_catalog(repo1_db, default_roles=["admin", "auditor", "physician"])
+    external_db = Path(ingest_cfg.get("external_catalog_db", "../multimodal-doc-ingest/output/ingest_catalog.db"))
+    samples_dir = Path(ingest_cfg.get("fallback_samples_dir", "samples"))
+
+    if external_db.exists():
+        engine.sync_from_ingest_catalog(external_db)
+    elif samples_dir.exists():
+        engine.sync_from_samples_dir(samples_dir)
     else:
-        print("Repo 1 DB not found—run quickstart.py in multimodal-doc-ingest first!")
+        print("Neither external_catalog_db nor samples/ directory found!")
         return
 
-    # 2. Run a 3-turn stateful conversation on ME-001 (Madeline Miranda)
     session = engine.create_session(session_id="DEMO_SESSION_01", user_role="auditor")
 
     turns = [
