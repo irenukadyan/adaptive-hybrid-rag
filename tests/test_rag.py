@@ -3,6 +3,26 @@ from src.chunker import DocumentAwareChunker
 from src.hybrid_retriever import HybridRRFEngine
 from src.catalog_store import MultiTenantCatalogStore
 
+from src.rag_engine import AdaptiveHybridRAGEngine
+
+def test_pep_patient_abac_and_break_glass():
+    eng = AdaptiveHybridRAGEngine(config_path="configs/rag_config.json", output_dir="output_test")
+    sess = eng.create_session("S_ABAC", user_role="physician")
+
+    # 1. Unassigned physician DR_JONES is blocked from ME-001 before any retrieval occurs
+    blocked = eng.ask(sess, master_id="ME-001", question="Show HbA1c", user_id="DR_JONES")
+    assert "BLOCKED_BY_PEP" in blocked["route"]
+
+    # 2. DR_JONES invokes EMERGENCY_BREAK_GLASS with a mandatory reason -> passes PEP
+    allowed = eng.ask(
+        sess, master_id="ME-001", question="Show HbA1c",
+        user_id="DR_JONES", purpose_of_use="EMERGENCY_BREAK_GLASS",
+        break_glass_reason="ED trauma consult"
+    )
+    assert "BLOCKED_BY_PEP" not in allowed["route"]
+    print("REPO 2 PEP (PATIENT ABAC & BREAK-GLASS) TEST PASSED!")
+
+
 def run_tests():
     cfg = {
         "chunking": {"max_chunk_chars": 1000, "child_chunk_chars": 150, "table_intact_doc_types": ["itemized_bill"]},

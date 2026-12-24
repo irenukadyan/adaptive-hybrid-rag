@@ -63,10 +63,82 @@ class AdaptiveHybridRAGEngine:
                     expanded_blocks.append(chunk["parent_text"])
         return expanded_blocks
 
+    def _enforce_pep_access(
+        self,
+        tenant_id: str,
+        user_id: str,
+        user_role: str,
+        master_id: str,
+        purpose_of_use: str = "TREATMENT",
+        break_glass_reason: str = ""
+    ) -> dict:
+        """
+        Policy Enforcement Point (PEP):
+        Enforces Tenant Isolation, Care-Team Patient ABAC, and Audited Break-Glass Override
+        before any document chunks are retrieved or passed to the LLM.
+        """
+        abac_cfg = self.cfg.get("abac_enforcement", {})
+        if not abac_cfg.get("enforce_provider_assignment", False):
+            return {"allowed": True, "access_mode": "UNRESTRICTED"}
 
-    def ask(self, session: ConversationalMemoryManager, master_id: str, question: str,
-            tenant_id: str = "default_tenant", domain_id: str = "healthcare", force_rag: bool = False) -> dict:
+        if user_role in abac_cfg.get("bypass_assignment_roles", ["auditor", "admin"]):
+            return {"allowed": True, "access_mode": "ROLE_BYPASS_ABAC"}
+
+        assigned_entities = abac_cfg.get("provider_assignments", {}).get(user_id, [])
+        if master_id in assigned_entities:
+            return {"allowed": True, "access_mode": "STANDARD_ABAC"}
+
+        if purpose_of_use == "EMERGENCY_BREAK_GLASS":
+            if not break_glass_reason.strip():
+                return {"allowed": False, "reason": "BREAK_GLASS_DENIED: Mandatory emergency reason required."}
+            audit_file = Path(abac_cfg.get("break_glass_audit_file", "output/rag_break_glass_audit.jsonl"))
+            audit_file.parent.mkdir(parents=True, exist_ok=True)
+            with open(audit_file, "a", encoding="utf-8") as f:
+                f.write(json.dumps({
+                    "timestamp_utc": datetime.utcnow().isoformat() + "Z",
+                    "event": "PEP_BREAK_GLASS_ACCESS",
+                    "tenant_id": tenant_id,
+                    "user_id": user_id,
+                    "user_role": user_role,
+                    "master_entity_id": master_id,
+                    "reason": break_glass_reason
+                }) + "\n")
+            return {"allowed": True, "access_mode": "EMERGENCY_BREAK_GLASS_AUDITED"}
+
+        return {
+            "allowed": False,
+            "reason": f"ABAC_DENIED: User '{user_id}' ({user_role}) is not assigned to entity '{master_id}'."
+        }
+
+    def ask(
+        self,
+        session: ConversationalMemoryManager,
+        master_id: str,
+        question: str,
+        tenant_id: str = "default_tenant",
+        domain_id: str = "healthcare",
+        force_rag: bool = False,
+        user_id: str = "SYSTEM_AUDITOR",
+        purpose_of_use: str = "TREATMENT",
+        break_glass_reason: str = ""
+    ) -> dict:
         start = time.perf_counter()
+
+        # 0. Policy Enforcement Point (PEP): Enforce Patient-Level ABAC & Audited Break-Glass
+        pep = self._enforce_pep_access(
+            tenant_id=tenant_id,
+            user_id=user_id,
+            user_role=session.user_role,
+            master_id=master_id,
+            purpose_of_use=purpose_of_use,
+            break_glass_reason=break_glass_reason
+        )
+        if not pep["allowed"]:
+            return {
+                "route": f"BLOCKED_BY_PEP ({pep['reason']})",
+                "rewritten_query": question,
+                "answer": f"Access Denied: {pep['reason']}"
+            }
 
         ok, status = self.guardrails.validate_query(question)
         if not ok:

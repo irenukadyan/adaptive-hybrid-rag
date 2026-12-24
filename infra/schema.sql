@@ -101,3 +101,29 @@ BEGIN
     LIMIT p_top_k;
 END;
 $$ LANGUAGE plpgsql;
+
+-- Care-Team / Patient-Level Relationship Table (ABAC)
+CREATE TABLE IF NOT EXISTS provider_patient_assignments (
+    tenant_id TEXT NOT NULL,
+    provider_user_id TEXT NOT NULL,
+    master_entity_id TEXT NOT NULL,
+    department_id TEXT,
+    PRIMARY KEY (tenant_id, provider_user_id, master_entity_id)
+);
+
+-- Enable PostgreSQL Row-Level Security (RLS) on document chunks
+ALTER TABLE document_chunks ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY tenant_and_care_team_isolation ON document_chunks
+    USING (
+        tenant_id = current_setting('app.tenant_id', true)
+        AND (
+            current_setting('app.bypass_abac', true) = 'true'
+            OR current_setting('app.purpose_of_use', true) = 'EMERGENCY_BREAK_GLASS'
+            OR master_entity_id IN (
+                SELECT master_entity_id FROM provider_patient_assignments
+                WHERE tenant_id = current_setting('app.tenant_id', true)
+                  AND provider_user_id = current_setting('app.user_id', true)
+            )
+        )
+    );

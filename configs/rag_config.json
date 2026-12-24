@@ -33,6 +33,15 @@
     "mask_pii_before_llm": true,
     "sandbox_retrieved_context": true
   },
+  "abac_enforcement": {
+    "enforce_provider_assignment": true,
+    "provider_assignments": {
+      "DR_SMITH": ["ME-001"],
+      "DR_JONES": ["ME-002"]
+    },
+    "bypass_assignment_roles": ["auditor", "admin"],
+    "break_glass_audit_file": "output/rag_break_glass_audit.jsonl"
+  },
   "memory": {
     "short_term_window": 4,
     "pruned_context_chunks": 3
