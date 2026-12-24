@@ -1,0 +1,25 @@
+services:
+  postgres_unified:
+    image: paradedb/paradedb:latest
+    container_name: docintel_postgres
+    environment:
+      POSTGRES_USER: docintel_admin
+      POSTGRES_PASSWORD: change_me_in_prod
+      POSTGRES_DB: docintel_prod
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./schema.sql:/docker-entrypoint-initdb.d/01_schema.sql
+    restart: unless-stopped
+
+  redis_cache:
+    image: redis:7-alpine
+    container_name: docintel_redis
+    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+    ports:
+      - "6379:6379"
+    restart: unless-stopped
+
+volumes:
+  pg_data:
