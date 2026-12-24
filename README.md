@@ -99,3 +99,8 @@ python quickstart.py
 | **LLM Provider** | Groq OpenAI-compatible API | Private VPC (**vLLM** / **Ollama**) or **Azure OpenAI** | Edit `llm_provider.base_url` and model names in `configs/rag_config.json`. |
 | **Database & Search** | Local SQLite + JSON index | **PostgreSQL 17 + `pgvector` + ParadeDB (`pg_search` Rust BM25)** | Run `docker compose -f infra/docker-compose.yml up -d` and set `DATABASE_URL` in `.env`. |
 | **Embeddings** | Built-in TF-cosine similarity | Neural embeddings (`text-embedding-3-small` or `bge-large-en-v1.5`) | Replace `_cosine_dense_score` in `src/hybrid_retriever.py` with your embedding API call. |
+
+## 7. Enterprise Production Hardening Checklist
+* **Unified Postgres + ParadeDB Vector/BM25 Backend:** Run `docker compose -f infra/docker-compose.yml up -d` and point `DATABASE_URL` to **PostgreSQL 17 + `pgvector` (HNSW) + ParadeDB Rust BM25** (`infra/schema.sql`) with database-enforced Row-Level Security (RLS).
+* **Dense Neural Embeddings & Cross-Encoder:** Replace zero-DLL TF-cosine similarity in `src/hybrid_retriever.py` with dense embeddings (`text-embedding-3-small` or self-hosted `bge-large-en-v1.5`) and a neural cross-encoder reranker (`bge-reranker-v2-m3`).
+* **Shared Distributed Cache:** Move `role_scoped_cache` from local SQLite to **Redis** with automatic TTL and event-driven invalidation across horizontally scaled API pods.
