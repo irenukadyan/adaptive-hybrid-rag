@@ -8,6 +8,7 @@ Purpose:
 import json
 import time
 from pathlib import Path
+from datetime import datetime, timezone
 from src.llm_client import ResilientLLMClient
 from src.chunker import DocumentAwareChunker
 from src.hybrid_retriever import HybridRRFEngine
@@ -95,7 +96,7 @@ class AdaptiveHybridRAGEngine:
             audit_file.parent.mkdir(parents=True, exist_ok=True)
             with open(audit_file, "a", encoding="utf-8") as f:
                 f.write(json.dumps({
-                    "timestamp_utc": datetime.utcnow().isoformat() + "Z",
+                    "timestamp_utc": datetime.now(timezone.utc).isoformat(),
                     "event": "PEP_BREAK_GLASS_ACCESS",
                     "tenant_id": tenant_id,
                     "user_id": user_id,
