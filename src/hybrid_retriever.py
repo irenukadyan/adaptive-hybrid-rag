@@ -1,9 +1,11 @@
 """
 Module: hybrid_retriever.py
 Purpose:
-    Implements Hybrid Retrieval combining Dense Semantic Similarity, Sparse Keyword Scoring (BM25-style),
-    and Exact Domain Code Boosting merged via Reciprocal Rank Fusion (RRF), strictly filtered by
-    `master_id` and `allowed_doc_types` resolved dynamically from the Admin RBAC Policy Map.
+    Two-Stage Hybrid Retrieval & Reranking Engine:
+      - Stage 1 (Broad Recall): Fuses Dense Semantic Cosine + Sparse BM25 + Exact Domain Code Boost
+        via Reciprocal Rank Fusion (RRF) to pull the top 10 candidate chunks.
+      - Stage 2 (High-Precision Reranking): Scores exact query-phrase & numeric/code proximity on
+        the top 10 candidates to promote the exact matching row into the final top-K.
 """
 
 import re
@@ -11,7 +13,7 @@ import math
 from collections import Counter
 
 class HybridRRFEngine:
-    """In-memory Hybrid Search + Reciprocal Rank Fusion (RRF) engine with dynamic ABAC/RBAC filtering."""
+    """Two-stage Hybrid RRF + Reranker engine with dynamic ABAC/RBAC document-type filtering."""
 
     def __init__(self, cfg: dict):
         self.r_cfg = cfg["retrieval"]
@@ -33,12 +35,19 @@ class HybridRRFEngine:
         code_boost = sum(self.r_cfg["exact_code_boost"] * 10 for c in codes if c in doc_text.lower())
         return float(keyword_hits) + code_boost
 
+    def _rerank_score(self, query: str, q_tokens: list[str], chunk_text: str) -> float:
+        """Stage-2 Cross-Encoder style precision scorer: rewards dense term proximity and tabular dollar/code lines."""
+        lower_chunk = chunk_text.lower()
+        meaningful_q = [t for t in set(q_tokens) if len(t) > 2]
+        coverage = sum(1 for t in meaningful_q if t in lower_chunk) / max(len(meaningful_q), 1)
+        has_currency_or_code = 0.25 if re.search(r"\$\d+|\b\d{5}\b", lower_chunk) else 0.0
+        return coverage + has_currency_or_code
+
     def search(self, chunks: list[dict], master_id: str, allowed_doc_types: list[str], query: str, top_k: int = None) -> list[dict]:
-        """Executes Hybrid RRF Search pre-filtered by `master_id` and `allowed_doc_types`."""
+        """Executes RBAC-filtered Hybrid RRF (Top-10) followed by Stage-2 Reranking (Top-K)."""
         k = top_k or self.r_cfg["top_k"]
         rrf_k = self.r_cfg["rrf_k"]
 
-        # Filter by immutable doc_type resolved dynamically from role permissions
         eligible = [
             c for c in chunks
             if c["master_id"] == master_id and c.get("doc_type") in allowed_doc_types
@@ -67,5 +76,10 @@ class HybridRRFEngine:
             uid = item["chunk"]["chunk_uid"]
             item["rrf_score"] = (1.0 / (rrf_k + dense_ranks[uid])) + (1.0 / (rrf_k + sparse_ranks[uid]))
 
-        fused = sorted(scored, key=lambda x: x["rrf_score"], reverse=True)[:k]
-        return [{"rrf_score": round(f["rrf_score"], 5), **f["chunk"]} for f in fused]
+        # Stage 1: Pull top 10 RRF candidates -> Stage 2: Rerank to final top_k
+        top_10_candidates = sorted(scored, key=lambda x: x["rrf_score"], reverse=True)[:10]
+        for item in top_10_candidates:
+            item["final_score"] = item["rrf_score"] + (0.05 * self._rerank_score(query, q_tokens, item["chunk"]["parent_text"]))
+
+        reranked = sorted(top_10_candidates, key=lambda x: x["final_score"], reverse=True)[:k]
+        return [{"rrf_score": round(f["final_score"], 5), **f["chunk"]} for f in reranked]

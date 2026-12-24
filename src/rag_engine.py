@@ -47,6 +47,23 @@ class AdaptiveHybridRAGEngine:
     def create_session(self, session_id: str, user_role: str = "auditor") -> ConversationalMemoryManager:
         return ConversationalMemoryManager(session_id, user_role, self.out_dir / "memory.db", self.llm, self.llm_cfg["fast_model"])
 
+    def _expand_neighbor_window(self, hits: list[dict], scoped_chunks: list[dict]) -> list[str]:
+        """Expands matched chunks with +/-1 adjacent chunks from the same file so split tables stay complete."""
+        by_file_idx = {(c["filename"], c.get("chunk_index", 0)): c for c in scoped_chunks}
+        seen_uids = set()
+        expanded_blocks = []
+
+        for h in hits:
+            fname = h["filename"]
+            idx = h.get("chunk_index", 0)
+            for neighbor_idx in (idx - 1, idx, idx + 1):
+                chunk = by_file_idx.get((fname, neighbor_idx))
+                if chunk and chunk["chunk_uid"] not in seen_uids:
+                    seen_uids.add(chunk["chunk_uid"])
+                    expanded_blocks.append(chunk["parent_text"])
+        return expanded_blocks
+
+
     def ask(self, session: ConversationalMemoryManager, master_id: str, question: str,
             tenant_id: str = "default_tenant", domain_id: str = "healthcare", force_rag: bool = False) -> dict:
         start = time.perf_counter()
@@ -81,12 +98,14 @@ class AdaptiveHybridRAGEngine:
         else:
             top_k = self.cfg["memory"]["pruned_context_chunks"] if session.recent_messages else self.cfg["retrieval"]["top_k"]
             hits = self.retriever.search(scoped_chunks, master_id, allowed_doc_types, standalone_query, top_k=top_k)
-            doc_context = "\n\n---\n\n".join(h["parent_text"] for h in hits)
-            route = f"HYBRID_RRF_SEARCH (top {len(hits)} chunks | query='{standalone_query}')"
+            expanded = self._expand_neighbor_window(hits, scoped_chunks)
+            doc_context = "\n\n---\n\n".join(expanded)
+            route = f"HYBRID_RRF_SEARCH (top {len(hits)} hits -> {len(expanded)} window chunks | query='{standalone_query}')"
 
         graph_block = self.graph_rag.query_subgraph(master_id, allowed_doc_types, standalone_query) if self.cfg.get("enable_graph_rag") else ""
         raw_context = f"{doc_context}\n\n=== KNOWLEDGE GRAPH ===\n{graph_block}" if graph_block else doc_context
         sandboxed_context = self.guardrails.sanitize_context(raw_context)
+
 
         sys_prompt = (
             "You are a secure clinical and financial RAG assistant.\n"
